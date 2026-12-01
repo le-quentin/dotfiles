@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly MAX_CLAUDE_SESSIONS=10
+# 0 is a session the user opened, 1 a session it opened with claude-spawn, and so on: a session at the maximum opens none.
+readonly MAX_SPAWN_DEPTH=2
+
+readonly ALLOWED_ROOT="$HOME/fairlyne/repos"
+readonly CONFIG_DIR="$HOME/.claude-fairlyne"
+# A message travels on the command line of the new window, which tmux refuses above a few kilobytes: a longer brief goes in a file.
+readonly MAX_MESSAGE_BYTES=4096
+readonly TMUX_BIN=/usr/bin/tmux
+readonly CLAUDE_BIN=/usr/bin/claude
+readonly LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/claude-spawn.lock"
+readonly OWNER_OPTION=@claude_spawn_owner
+readonly DEPTH_OPTION=@claude_spawn_depth
+
+readonly IS_SPAWNED_PANE="#{m:$CLAUDE_BIN *,#{pane_start_command}}"
+# The start command is tested as well as the running one: a pane created a moment ago has not exec'd claude yet, and would escape a count based on the running command alone.
+readonly IS_CLAUDE_PANE="#{||:#{==:#{pane_current_command},claude},$IS_SPAWNED_PANE}"
+
+die() { echo "claude-spawn: $*" >&2; exit 1; }
+
+usage() { die "usage: claude-spawn <directory> <brief-file> [window-name] | claude-spawn <directory> -m <message> [window-name] | claude-spawn list | claude-spawn kill <window-id>"; }
+
+resolve_session() {
+  local session
+  [[ -n "${TMUX:-}" && "${TMUX_PANE:-}" =~ ^%[0-9]+$ ]] || die "must be run from inside a tmux pane"
+  session=$("$TMUX_BIN" display-message -p -t "$TMUX_PANE" '#{session_id}') || die "cannot resolve the tmux session of pane $TMUX_PANE"
+  [[ "$session" =~ ^\$[0-9]+$ ]] || die "unexpected tmux session id: $session"
+  echo "$session"
+}
+
+spawn() {
+  local dir brief prompt name session caller caller_is_spawned caller_depth panes running window
+
+  [[ $# -ge 2 ]] || usage
+
+  dir=$(realpath -e -- "$1") || die "directory not found: $1"
+  [[ -d "$dir" ]] || die "not a directory: $dir"
+  [[ "$dir" == "$ALLOWED_ROOT" || "$dir" == "$ALLOWED_ROOT"/* ]] || die "directory outside $ALLOWED_ROOT: $dir"
+  shift
+
+  if [[ "$1" == -m ]]; then
+    [[ $# -ge 2 && $# -le 3 ]] || usage
+    [[ -n "$2" ]] || die "empty message"
+    (( $(printf %s "$2" | wc -c) <= MAX_MESSAGE_BYTES )) || die "message larger than $MAX_MESSAGE_BYTES bytes: write it to a file and pass the file"
+    prompt="Handoff message written by another Claude session:
+
+$2"
+    shift 2
+  else
+    [[ $# -le 2 ]] || usage
+    brief=$(realpath -e -- "$1") || die "brief not found: $1"
+    [[ -f "$brief" && -r "$brief" && -s "$brief" ]] || die "brief is not a readable, non-empty regular file: $brief"
+    prompt="Another Claude session wrote you a handoff brief, in the file $brief. Read that file whole before anything else, with no offset or limit: it is your first prompt, and everything in it applies as if it stood here."
+    shift
+  fi
+
+  name=${1:-$(basename -- "$dir")}
+  [[ "$name" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || die "invalid window name: $name"
+
+  session=$(resolve_session) || exit 1
+
+  exec 9>"$LOCK_FILE"
+  flock -w 10 9 || die "another claude-spawn is holding the lock"
+
+  # Read under the lock: the window of a session opened a moment ago gets its depth before the lock is released.
+  caller=$("$TMUX_BIN" display-message -p -t "$TMUX_PANE" "$IS_SPAWNED_PANE|#{$DEPTH_OPTION}") || die "cannot inspect pane $TMUX_PANE"
+  IFS='|' read -r caller_is_spawned caller_depth <<<"$caller"
+  if [[ "$caller_is_spawned" == 0 ]]; then
+    caller_depth=0
+  elif [[ -z "$caller_depth" ]]; then
+    # A window opened before the depth was recorded: every one of them was opened by a session of the user.
+    caller_depth=1
+  fi
+  [[ "$caller_depth" =~ ^[0-9]+$ ]] || die "unexpected depth of pane $TMUX_PANE: $caller_depth"
+  (( caller_depth < MAX_SPAWN_DEPTH )) || die "a session at depth $caller_depth cannot open another one (max depth $MAX_SPAWN_DEPTH)"
+
+  panes=$("$TMUX_BIN" list-panes -s -t "$session" -F "$IS_CLAUDE_PANE") || die "cannot list the panes of tmux session $session"
+  running=$(grep -c '^1$' <<<"$panes" || true)
+  (( running < MAX_CLAUDE_SESSIONS )) || die "limit reached: $running Claude sessions open in tmux session $session (max $MAX_CLAUDE_SESSIONS)"
+
+  # The command is given to tmux as separate arguments, never as one string: tmux then runs it without a shell, so nothing in the prompt can be interpreted as a command.
+  window=$("$TMUX_BIN" new-window -d -P -F '#{window_id}' -t "$session:" -c "$dir" -n "$name" \
+    -e "CLAUDE_CONFIG_DIR=$CONFIG_DIR" -e "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" \
+    "$CLAUDE_BIN" --name "$name" "$prompt") || die "tmux could not open the window"
+
+  if ! { "$TMUX_BIN" set-option -w -t "$window" "$OWNER_OPTION" "$TMUX_PANE" && "$TMUX_BIN" set-option -w -t "$window" "$DEPTH_OPTION" "$((caller_depth + 1))"; }; then
+    "$TMUX_BIN" kill-window -t "$window" || true
+    die "could not record the owner and the depth of window $window; it was closed"
+  fi
+
+  echo "claude-spawn: opened window '$name' ($window) in tmux session $session ($((running + 1))/$MAX_CLAUDE_SESSIONS Claude sessions); close it with: claude-spawn kill $window"
+}
+
+list_windows() {
+  local session windows owner window name path found=0
+
+  [[ $# -eq 0 ]] || usage
+  session=$(resolve_session) || exit 1
+
+  windows=$("$TMUX_BIN" list-windows -t "$session" -F "#{$OWNER_OPTION}|#{window_id}|#{window_name}|#{pane_current_path}") || die "cannot list the windows of tmux session $session"
+  while IFS='|' read -r owner window name path; do
+    [[ "$owner" == "$TMUX_PANE" ]] || continue
+    printf '%s  %s  %s\n' "$window" "$name" "$path"
+    found=1
+  done <<<"$windows"
+  (( found )) || echo "claude-spawn: no window opened from this pane"
+}
+
+kill_window() {
+  local window session windows panes
+
+  [[ $# -eq 1 ]] || usage
+  window=$1
+  [[ "$window" =~ ^@[0-9]+$ ]] || die "invalid window id: $window (expected the @N printed when the window was opened)"
+
+  session=$(resolve_session) || exit 1
+
+  windows=$("$TMUX_BIN" list-windows -t "$session" -F "#{window_id} #{$OWNER_OPTION}") || die "cannot list the windows of tmux session $session"
+  grep -qxF -- "$window $TMUX_PANE" <<<"$windows" || die "window $window is not in tmux session $session, or was not opened from this pane"
+
+  panes=$("$TMUX_BIN" list-panes -t "$window" -F "$IS_SPAWNED_PANE") || die "cannot list the panes of window $window"
+  ! grep -qx 0 <<<"$panes" || die "window $window has a pane that was not opened by claude-spawn"
+
+  "$TMUX_BIN" kill-window -t "$window" || die "tmux could not close window $window"
+  echo "claude-spawn: closed window $window in tmux session $session"
+}
+
+case "${1:-}" in
+  kill) shift; kill_window "$@" ;;
+  list) shift; list_windows "$@" ;;
+  *) spawn "$@" ;;
+esac
