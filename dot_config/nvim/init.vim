@@ -159,20 +159,27 @@ nnoremap <C-S> :w<CR>
 nnoremap <C-Q> :q<CR>
 
 " ###################################### Build shortcuts 
-" Call :make run with leader r 
-nnoremap <leader>r :VimuxInterruptRunner<CR> :lua MakeRun()<CR>
+" Call make run (the current file, or the project) with leader r
+nnoremap <leader>r :VimuxInterruptRunner<CR> :lua MakeTarget("run")<CR>
+" Call make test (the current file's tests, or all of them) with leader t
+nnoremap <leader>t :VimuxInterruptRunner<CR> :lua MakeTarget("test")<CR>
 " Rerun last command with leader p
 nnoremap <leader>p :VimuxInterruptRunner<CR> :VimuxRunLastCommand<CR>
-" Call :make build with leader b
-nnoremap <leader>b :VimuxInterruptRunner<CR> :VimuxRunCommand("make build")<CR>
 lua << EOF
-function _G.MakeRun()
+-- Runs `make <target>` with the nearest Makefile up from the current file, passing
+-- FILE (the current file's name without extension) and FILEPATH (its path from the Makefile's folder).
+-- Each Makefile uses whichever it needs, or none.
+function _G.MakeTarget(target)
+  local fullpath = vim.fn.expand("%:p")
   local file = vim.fn.expand("%:t:r")
   local path = vim.fn.expand("%:p:h")
 
   while path ~= "/" do
     if vim.fn.filereadable(path .. "/Makefile") == 1 then
-      vim.fn.VimuxRunCommand("make -C " .. path .. " run FILE=" .. file)
+      local filepath = string.sub(fullpath, #path + 2)
+      vim.fn.VimuxRunCommand("make -C " .. vim.fn.shellescape(path) .. " " .. target
+        .. " FILE=" .. vim.fn.shellescape(file)
+        .. " FILEPATH=" .. vim.fn.shellescape(filepath))
       return
     end
     path = vim.fn.fnamemodify(path, ":h")
@@ -221,7 +228,7 @@ lua require('init-nvim-tree')
 
 " ###################################### bufferline (used as tabpage line)
 lua require('init-bufferline')
-nnoremap <leader>t <cmd>BufferLinePick<CR>
+nnoremap <leader>gt <cmd>BufferLinePick<CR>
 
 " #############################################################################
 " #												     git autosave                                   #
