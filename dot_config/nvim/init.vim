@@ -424,12 +424,71 @@ nmap <silent> gr <Plug>(coc-references)
 nnoremap <silent> K :call ShowDocumentation()<CR>
 
 function! ShowDocumentation()
+  " In C, a symbol of a system header gets its man page in the hover, when it has one
+  if &filetype ==# 'c' && v:lua.ShowSystemManPage()
+    return
+  endif
   if CocAction('hasProvider', 'hover')
     call CocActionAsync('doHover')
   else
     call feedkeys('K', 'in')
   endif
 endfunction
+
+lua << EOF
+-- Shows in a hover the man page of the symbol under the cursor when it is declared in a system header
+-- (/usr/include, or clang's own headers such as stddef.h) and has a page; returns false otherwise.
+-- The whole page is shown, 80 columns wide: a second K enters the hover to scroll or search it.
+-- The project's own symbols never get a man page, even when a page bears their name (index, log, error...).
+-- Among the pages found, the C library's (3) comes first, then system calls (2), then types and constants
+-- (3type, 3const, 3head), then any other (POSIX's 3p, OpenSSL's 3ssl...), then a page covering several
+-- names (intN_t for uint8_t). man matches names regardless of case: a page whose name differs only by case is skipped.
+function _G.ShowSystemManPage()
+  local word = vim.fn.expand("<cword>")
+  if word == "" then return false end
+
+  local ok, locations = pcall(vim.fn.CocAction, "definitions")
+  if not ok or type(locations) ~= "table" or #locations == 0 then return false end
+  local uri = locations[1].uri or locations[1].targetUri or ""
+  if not (uri:match("^file:///usr/include/") or uri:match("^file:///usr/lib/clang/")) then return false end
+
+  local pages = vim.fn.systemlist({ "man", "-a", "-w", "-S", "3:2", word })
+  if vim.v.shell_error ~= 0 then return false end
+
+  local best_name, best_section, best_rank
+  for _, page in ipairs(pages) do
+    local base = vim.fn.fnamemodify(page, ":t"):gsub("%.gz$", ""):gsub("%.bz2$", ""):gsub("%.xz$", ""):gsub("%.zst$", "")
+    local name, section = base:match("^(.*)%.([^.]+)$")
+    local rank
+    if name == word then
+      if section == "3" then rank = 0
+      elseif section == "2" then rank = 1
+      elseif section == "3type" or section == "3const" or section == "3head" then rank = 2
+      else rank = 3 end
+    elseif name and name:lower() ~= word:lower() then
+      rank = 4
+    end
+    if rank and (not best_rank or rank < best_rank) then
+      best_name, best_section, best_rank = name, section, rank
+    end
+  end
+  if not best_name then return false end
+
+  -- Out of a terminal, man prints plain text, without the pager
+  local result = vim.system({ "man", best_section, best_name },
+    { env = { MANWIDTH = "80", MANPAGER = "cat" }, text = true }):wait()
+  if result.code ~= 0 or not result.stdout or result.stdout == "" then return false end
+  local lines = vim.split(result.stdout, "\n")
+  while #lines > 0 and lines[#lines]:match("^%s*$") do table.remove(lines) end
+
+  vim.lsp.util.open_floating_preview(lines, "man", {
+    focus_id = "system_man_page",
+    max_width = 82,
+    max_height = math.floor(vim.o.lines * 0.6),
+  })
+  return true
+end
+EOF
 
 " Highlight the symbol and its references when holding the cursor.
 autocmd CursorHold * silent call CocActionAsync('highlight')
