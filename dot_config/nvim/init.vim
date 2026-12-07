@@ -73,6 +73,8 @@ Plug 'preservim/vimux'
 
 " nvim-dap, interactive debugger inside nvim
 Plug 'mfussenegger/nvim-dap'
+" nvim-dap-virtual-text, the variables' values written at the end of their lines while debugging
+Plug 'theHamsta/nvim-dap-virtual-text'
 " nvim-dap-go, uses Treesitter to be able to debug nearest go test
 Plug 'leoluz/nvim-dap-go'
 " nvim-dap-vscode-js, nodejs debugger adapter
@@ -355,7 +357,23 @@ noremap <leader>db :lua require('dap').toggle_breakpoint()<CR>
 noremap <leader>dc :lua require('dap').continue()<CR>
 noremap <leader>dn :lua require('dap').step_over()<CR>
 noremap <leader>di :lua require('dap').step_into()<CR>
+noremap <leader>do :lua require('dap').step_out()<CR>
+noremap <leader>dq :lua require('dap').terminate()<CR>
 noremap <leader>dp :lua require('dap').repl.open()<CR>
+" Value of the variable under the cursor, in a hover (a tree to unfold for a struct or a pointer)
+noremap <leader>dv :lua require('dap.ui.widgets').hover()<CR>
+
+" nvim-dap's hovers (filetype dap-float) take the cursor and never close by themselves:
+" q or Escape closes one, and leaving it closes it too (scheduled, since a window cannot close while being left)
+augroup dap_float
+  autocmd!
+  autocmd FileType dap-float nnoremap <buffer><silent> q <cmd>close<CR>
+  autocmd FileType dap-float nnoremap <buffer><silent> <Esc> <cmd>close<CR>
+  autocmd FileType dap-float lua local win = vim.api.nvim_get_current_win()
+        \ vim.api.nvim_create_autocmd("WinLeave", { buffer = 0, once = true, callback = function()
+        \   vim.schedule(function() if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end end)
+        \ end })
+augroup END
 
 augroup debug_test
   autocmd!
@@ -604,6 +622,7 @@ nnoremap <leader>f <cmd>Telescope live_grep<cr>
 vnoremap <leader>f "zy:Telescope live_grep default_text=<C-r>z<cr>
 nnoremap <leader>b <cmd>Telescope buffers<cr>
 nnoremap <leader>h <cmd>Telescope help_tags<cr>
+nnoremap <leader>k <cmd>Telescope keymaps<cr>
 nnoremap <leader>c <cmd>Telescope colorscheme<cr>
 
 " Integrate coc lists with telescope-coc plugin
