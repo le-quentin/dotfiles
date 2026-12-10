@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Records the state of a Claude Code session on its tmux pane, as the pane option @claude_state, for the status bar to show (@claude_window_state in ~/.tmux.conf).
+#   working: Claude works, or waits for a background agent.
+#   ask:     Claude is blocked on the user (a permission, a question carousel, an MCP form).
+#   look:    Claude finished its turn: the user has to look at it. It clears once the pane has stayed visible for SEEN_DELAY seconds.
+#
+# claude-tmux-state          called by the session's hooks, with the event's JSON on stdin. It must print nothing: a PreToolUse hook's output could be read as a decision.
+# claude-tmux-state --visit  called by tmux hooks when what is on screen changes, and after a turn ends: clears look on the panes visible now and still visible SEEN_DELAY seconds later.
+set -u
+
+readonly SEEN_DELAY=3
+readonly SELF=$(readlink -f -- "$0")
+# A pane is visible when its window is the one its session shows, the window is not zoomed on another pane, and the session is shown in a terminal that has the focus (see visible_look).
+# The focus stands for "on screen": the terminal knows nothing of what the window manager hides, a window stacked behind another or on a workspace not shown, and a terminal on screen without the focus is not being read.
+readonly VISIBLE_LOOK='#{&&:#{==:#{@claude_state},look},#{&&:#{window_active},#{||:#{!:#{window_zoomed_flag}},#{pane_active}}}}'
+
+[[ -n "${TMUX:-}" ]] || exit 0
+
+refresh_clients() {
+  # The status bar would otherwise wait for its status-interval.
+  tmux list-clients -F '#{client_name}' 2>/dev/null | while read -r client; do
+    tmux refresh-client -S -t "$client" 2>/dev/null
+  done
+}
+
+visible_look() {
+  local focused
+  # The focus belongs to a client, not to a pane: tmux knows it from the terminal's focus events (focus-events on).
+  focused=$(tmux list-clients -f '#{m:*focused*,#{client_flags}}' -F '#{session_id}' 2>/dev/null | sort -u)
+  [[ -n "$focused" ]] || return 0
+  tmux list-panes -a -f "$VISIBLE_LOOK" -F '#{session_id} #{pane_id}' 2>/dev/null \
+    | awk 'NR == FNR { focused[$1]; next } $1 in focused { print $2 }' <(printf '%s\n' "$focused") - \
+    | sort -u
+}
+
+visit() {
+  local before after pane
+  before=$(visible_look)
+  [[ -n "$before" ]] || exit 0
+  sleep "$SEEN_DELAY"
+  after=$(visible_look)
+  for pane in $(comm -12 <(printf '%s\n' "$before") <(printf '%s\n' "$after")); do
+    tmux set -p -u -t "$pane" @claude_state 2>/dev/null
+  done
+  refresh_clients
+  exit 0
+}
+
+[[ "${1:-}" == --visit ]] && visit
+
+[[ "${TMUX_PANE:-}" =~ ^%[0-9]+$ ]] || exit 0
+
+input=$(cat)
+event=$(jq -r '.hook_event_name // empty' <<<"$input" 2>/dev/null)
+
+case "$event" in
+  UserPromptSubmit|PostToolUse) state=working ;;
+  Notification|PreToolUse) state=ask ;;  # the matchers in settings.json keep only the events that wait for the user
+  Stop)
+    # A turn that ends with a background agent still running is not waiting for the user: it resumes when the agent finishes.
+    if jq -e '(.background_tasks // []) | length > 0' <<<"$input" >/dev/null 2>&1; then state=working; else state=look; fi
+    ;;
+  Interrupt) state=look ;;  # Esc, or a permission denied: Stop does not run then
+  SessionEnd) state= ;;
+  *) exit 0 ;;
+esac
+
+current=$(tmux show -pqv -t "$TMUX_PANE" @claude_state 2>/dev/null)
+[[ "$state" == "$current" ]] && exit 0
+
+if [[ -n "$state" ]]; then
+  tmux set -p -t "$TMUX_PANE" @claude_state "$state" 2>/dev/null
+else
+  tmux set -p -u -t "$TMUX_PANE" @claude_state 2>/dev/null
+fi
+refresh_clients
+
+# A turn that ends on a pane already on screen gets no tmux hook: start its wait here, in tmux, so that the Claude hook does not wait for it.
+if [[ "$state" == look ]]; then
+  tmux run-shell -b "'$SELF' --visit" 2>/dev/null
+fi
+exit 0
