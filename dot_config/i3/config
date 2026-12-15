@@ -319,6 +319,8 @@ exec --no-startup-id /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
 exec --no-startup-id sleep 1; nitrogen --restore; sleep 1; picom -b
 exec --no-startup-id nm-applet
 exec --no-startup-id xfce4-power-manager
+# Low battery warning at 22 %, shown big by dunst's [battery_low] rule. Checked every 30 s (+30) so that a sudden drop of the old battery is caught at once; no critical level nor action (-c 0 -d 0): xfce4-power-manager keeps the critical action.
+exec --no-startup-id batsignal -w 22 -c 0 -d 0 -m +30
 exec --no-startup-id pamac-tray
 exec --no-startup-id xfce4-clipman
 exec --no-startup-id redshift-gtk

@@ -299,10 +299,10 @@
 #     background = "#30AB70"
 #     foreground = "#F67245"
 #
-# Low battery warning from xfce4-power-manager (sent at critical-power-level + 10 %, normal urgency): red, persistent, with a sound.
+# Low battery warning from batsignal (started in the i3 config, which holds its threshold): red, persistent, big icon, with a sound.
+# batsignal checks the level at each poll, so it also warns when an old battery drops at once past the threshold.
 [battery_low]
-    appname = "xfce4-power-manager"
-    body = "System is running on low power"
+    appname = "batsignal"
     background = "#D62929"
     foreground = "#F9FAF9"
     timeout = 0
