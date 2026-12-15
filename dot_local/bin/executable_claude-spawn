@@ -2,8 +2,6 @@
 set -euo pipefail
 
 readonly MAX_CLAUDE_SESSIONS=10
-# 0 is a session the user opened, 1 a session it opened with claude-spawn, and so on: a session at the maximum opens none.
-readonly MAX_SPAWN_DEPTH=2
 
 readonly ALLOWED_ROOT="$HOME/fairlyne/repos"
 readonly CONFIG_DIR="$HOME/.claude-fairlyne"
@@ -13,7 +11,6 @@ readonly TMUX_BIN=/usr/bin/tmux
 readonly CLAUDE_BIN=/usr/bin/claude
 readonly LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/claude-spawn.lock"
 readonly OWNER_OPTION=@claude_spawn_owner
-readonly DEPTH_OPTION=@claude_spawn_depth
 
 readonly IS_SPAWNED_PANE="#{m:$CLAUDE_BIN *,#{pane_start_command}}"
 # The start command is tested as well as the running one: a pane created a moment ago has not exec'd claude yet, and would escape a count based on the running command alone.
@@ -32,7 +29,7 @@ resolve_session() {
 }
 
 spawn() {
-  local dir brief prompt name session caller caller_is_spawned caller_depth panes running window
+  local dir brief prompt name session panes running window
 
   [[ $# -ge 2 ]] || usage
 
@@ -65,18 +62,6 @@ $2"
   exec 9>"$LOCK_FILE"
   flock -w 10 9 || die "another claude-spawn is holding the lock"
 
-  # Read under the lock: the window of a session opened a moment ago gets its depth before the lock is released.
-  caller=$("$TMUX_BIN" display-message -p -t "$TMUX_PANE" "$IS_SPAWNED_PANE|#{$DEPTH_OPTION}") || die "cannot inspect pane $TMUX_PANE"
-  IFS='|' read -r caller_is_spawned caller_depth <<<"$caller"
-  if [[ "$caller_is_spawned" == 0 ]]; then
-    caller_depth=0
-  elif [[ -z "$caller_depth" ]]; then
-    # A window opened before the depth was recorded: every one of them was opened by a session of the user.
-    caller_depth=1
-  fi
-  [[ "$caller_depth" =~ ^[0-9]+$ ]] || die "unexpected depth of pane $TMUX_PANE: $caller_depth"
-  (( caller_depth < MAX_SPAWN_DEPTH )) || die "a session at depth $caller_depth cannot open another one (max depth $MAX_SPAWN_DEPTH)"
-
   panes=$("$TMUX_BIN" list-panes -s -t "$session" -F "$IS_CLAUDE_PANE") || die "cannot list the panes of tmux session $session"
   running=$(grep -c '^1$' <<<"$panes" || true)
   (( running < MAX_CLAUDE_SESSIONS )) || die "limit reached: $running Claude sessions open in tmux session $session (max $MAX_CLAUDE_SESSIONS)"
@@ -86,9 +71,9 @@ $2"
     -e "CLAUDE_CONFIG_DIR=$CONFIG_DIR" -e "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" \
     "$CLAUDE_BIN" --name "$name" "$prompt") || die "tmux could not open the window"
 
-  if ! { "$TMUX_BIN" set-option -w -t "$window" "$OWNER_OPTION" "$TMUX_PANE" && "$TMUX_BIN" set-option -w -t "$window" "$DEPTH_OPTION" "$((caller_depth + 1))"; }; then
+  if ! "$TMUX_BIN" set-option -w -t "$window" "$OWNER_OPTION" "$TMUX_PANE"; then
     "$TMUX_BIN" kill-window -t "$window" || true
-    die "could not record the owner and the depth of window $window; it was closed"
+    die "could not record the owner of window $window; it was closed"
   fi
 
   echo "claude-spawn: opened window '$name' ($window) in tmux session $session ($((running + 1))/$MAX_CLAUDE_SESSIONS Claude sessions); close it with: claude-spawn kill $window"
