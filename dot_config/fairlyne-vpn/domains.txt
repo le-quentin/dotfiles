@@ -2,3 +2,4 @@
 # One domain per line, subdomains included. Then run: sudo ~/.config/fairlyne-vpn/install
 fairlyne.com
 rds.amazonaws.com
+ouigo-samoa-fairlyne-hp-appser-accb.azurewebsites.net
