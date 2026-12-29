@@ -46,9 +46,6 @@ bindsym $mod+Shift+q kill
 bindsym $mod+d exec --no-startup-id "rofi -modes \\"drun,run\\" -show drun\
  -matching prefix -drun-match-fields name -theme ~/.config/rofi/launchers/type-3/style-3.rasi"
 
-# launch categorized menu
-bindsym $mod+z exec --no-startup-id morc_menu
-
 ################################################################################################
 ## sound-section - DO NOT EDIT if you wish to automatically upgrade Alsa -> Pulseaudio later! ##
 ################################################################################################
@@ -73,9 +70,9 @@ bindsym $mod+F3 exec thunar
 bindsym $mod+t exec --no-startup-id pkill picom
 bindsym $mod+Ctrl+t exec --no-startup-id picom -b
 bindsym $mod+Shift+d --release exec "killall dunst; exec notify-send 'restart dunst'"
-bindsym Print exec --no-startup-id i3-scrot
-bindsym $mod+Print --release exec --no-startup-id i3-scrot -w
-bindsym $mod+Shift+Print --release exec --no-startup-id i3-scrot -s
+bindsym Print exec --no-startup-id flameshot full
+bindsym $mod+Print --release exec --no-startup-id flameshot screen
+bindsym $mod+Shift+Print --release exec --no-startup-id flameshot gui
 bindsym $mod+Shift+semicolon exec xdg-open /usr/share/doc/manjaro/i3_help.pdf
 bindsym $mod+Ctrl+x --release exec --no-startup-id xkill
 
@@ -234,7 +231,6 @@ for_window [class="Lxappearance"] floating enable sticky enable border normal
 for_window [class="Manjaro-hello"] floating enable
 for_window [class="Manjaro Settings Manager"] floating enable border normal
 for_window [title="MuseScore: Play Panel"] floating enable
-for_window [class="Nitrogen"] floating enable sticky enable border normal
 for_window [class="Oblogout"] fullscreen enable
 for_window [class="octopi"] floating enable
 for_window [title="About Pale Moon"] floating enable
@@ -259,7 +255,7 @@ bindsym $mod+x [urgent=latest] focus
 bindsym $mod+Shift+c reload
 
 # restart i3 inplace (preserves your layout/session, can be used to upgrade i3)
-bindsym $mod+Shift+r exec --no-startup-id autorandr -c && nitrogen --restore;  restart
+bindsym $mod+Shift+r exec --no-startup-id autorandr -c && ~/.fehbg;  restart
 
 # Start polybar to display a worskpace bar
 set $polybar_theme forest
@@ -316,7 +312,7 @@ bindsym $mod+9 exec --no-startup-id loginctl lock-session
 exec --no-startup-id /usr/bin/autorandr -c; 
 exec_always --no-startup-id sleep 1; ~/.config/polybar/launch.sh --$polybar_theme # sleep 1 to give time to autorandr to complete
 exec --no-startup-id /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 
-exec --no-startup-id sleep 1; nitrogen --restore; sleep 1; picom -b
+exec --no-startup-id sleep 1; ~/.fehbg; sleep 1; picom -b
 exec --no-startup-id nm-applet
 exec --no-startup-id xfce4-power-manager
 # Low battery warning at 50 %, shown big by dunst's [battery_low] rule. The old battery's gauge overestimates what is left, then drops to 6 % in one reading (from 42 % on 15/12/2026, from 27 % on 20/12/2026), past any lower warning and xfce4-power-manager's critical level at once: 50 % means « plug in now ». Checked every 30 s (+30); no critical level nor action (-c 0 -d 0): xfce4-power-manager keeps the critical action.
@@ -326,11 +322,8 @@ exec --no-startup-id xfce4-clipman
 exec --no-startup-id redshift-gtk
 # exec --no-startup-id blueman-applet
 # exec_always --no-startup-id sbxkb
-exec --no-startup-id start_conky_maia
-# exec --no-startup-id start_conky_green
 exec --no-startup-id xset s 1800 1800
 exec --no-startup-id xss-lock -l -- blurlock
-exec_always --no-startup-id fix_xcursor
 exec_always --no-startup-id i3wsr -c ~/.config/i3/i3wsr.toml --icons awesome
 # Apply the current omnitheme theme. TODO replace it with installed version when I got one.
 exec --no-startup-id ~/perso/omnitheme/.direnv/python-3.11/bin/python ~/perso/omnitheme/omnitheme.py --restore
