@@ -312,8 +312,10 @@ bindsym $mod+9 exec --no-startup-id loginctl lock-session
 exec --no-startup-id /usr/bin/autorandr -c; 
 exec_always --no-startup-id sleep 1; ~/.config/polybar/launch.sh --$polybar_theme # sleep 1 to give time to autorandr to complete
 exec --no-startup-id /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 
-# The wallpaper of the hour (see ~/.config/wallpaper/schedule), then its watcher, which changes it with the hour and the screen layout
-exec --no-startup-id sleep 1; ~/.local/bin/wallpaper; sleep 1; picom -b; exec ~/.local/bin/wallpaper --watch
+# The wallpaper of the hour (see ~/.config/wallpaper/schedule)
+exec --no-startup-id sleep 1; ~/.local/bin/wallpaper; sleep 1; picom -b
+# Its watcher, which changes it with the hour and the screen layout. exec_always: a restart of i3 starts it again if it died (it refuses to run twice). After autorandr and the line above, at login.
+exec_always --no-startup-id sleep 5; ~/.local/bin/wallpaper --watch
 exec --no-startup-id nm-applet
 exec --no-startup-id xfce4-power-manager
 # Low battery warning at 50 %, shown big by dunst's [battery_low] rule. The old battery's gauge overestimates what is left, then drops to 6 % in one reading (from 42 % on 15/12/2026, from 27 % on 20/12/2026), past any lower warning and xfce4-power-manager's critical level at once: 50 % means « plug in now ». Checked every 30 s (+30); no critical level nor action (-c 0 -d 0): xfce4-power-manager keeps the critical action.

@@ -16,8 +16,10 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}/wallpaper
 schedule=$config/schedule
 slots=$config/slots
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/wallpaper
-# What is on the screen and who watches it, for this X session
-session=${XDG_RUNTIME_DIR:-/tmp}/wallpaper${DISPLAY//[^0-9A-Za-z]/-}
+# What is on the screen and who watches it, for this X session (:0 and :0.0 are the same one)
+session=$DISPLAY
+[[ $session =~ ^(.*:[0-9]+)\.[0-9]+$ ]] && session=${BASH_REMATCH[1]}
+session=${XDG_RUNTIME_DIR:-/tmp}/wallpaper${session//[^0-9A-Za-z]/-}
 gui=
 
 die() {
