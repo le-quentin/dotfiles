@@ -2,13 +2,15 @@
 # Sets the wallpaper from a schedule: each slot of the day has a name and a start (a time, or sunrise/sunset with an offset), and shows the image its name links to.
 # The image is scaled without distortion to cover the whole X screen (all the monitors as one surface) and cropped around its centre, so it runs across the monitors whatever their layout.
 #
-# Usage: wallpaper                        apply the image of the current slot
-#        wallpaper --watch                apply it, then again whenever the slot, its image or the screen layout changes (checked every minute)
+# Usage: wallpaper                        apply the image of the current slot (the wallpaper of azote while the schedule is paused, see --manual)
+#        wallpaper --watch                apply it, then again whenever the slot, its image or the screen layout changes (checked every minute; nothing while the schedule is paused)
 #        wallpaper --list                 print the slots of the day with their start and their image, the current one marked with *
-#        wallpaper --set <image> [slot]   give this image to a slot (picked in a rofi menu when not given), and apply
+#        wallpaper --set <image> [slot]   give this image to a slot (picked in a rofi menu when not given), and apply it if that is the current slot
 #        wallpaper --edit                 open the schedule in $VISUAL or $EDITOR
+#        wallpaper --manual               pause the schedule: the wallpaper is the one last applied in azote (~/.fehbg), for a layout this script cannot do (an image per monitor)
+#        wallpaper --auto                 follow the schedule again
 #
-# Files: ~/.config/wallpaper/schedule (its header documents the format), ~/.config/wallpaper/slots/<slot> (a link to the image of the slot), ~/.cache/wallpaper (the cropped images).
+# Files: ~/.config/wallpaper/schedule (its header documents the format), ~/.config/wallpaper/slots/<slot> (a link to the image of the slot), ~/.cache/wallpaper (the cropped images), ~/.local/state/wallpaper/manual (there while the schedule is paused).
 # WALLPAPER_NOW=<epoch seconds> stands in for the current time, to see what another day or hour gives.
 set -uo pipefail
 
@@ -16,6 +18,7 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}/wallpaper
 schedule=$config/schedule
 slots=$config/slots
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/wallpaper
+manual=${XDG_STATE_HOME:-$HOME/.local/state}/wallpaper/manual
 # What is on the screen and who watches it, for this X session (:0 and :0.0 are the same one)
 session=$DISPLAY
 [[ $session =~ ^(.*:[0-9]+)\.[0-9]+$ ]] && session=${BASH_REMATCH[1]}
@@ -132,6 +135,11 @@ cropped() {
 
 apply() {
     local out
+    if [[ -e $manual ]]; then
+        [[ -x ~/.fehbg ]] || die "the schedule is paused (wallpaper --auto follows it again), and azote has not applied a wallpaper yet"
+        ~/.fehbg
+        return
+    fi
     out=$(cropped) || exit 1
     feh --no-fehbg --no-xinerama --bg-scale "$out" && printf '%s\n' "$out" >"$session.applied"
 }
@@ -144,7 +152,7 @@ watch() {
     # Ends with the X session. An error (a slot without image, a schedule being edited) is tried again a minute later.
     while xrandr --current >/dev/null 2>&1; do
         # Compared with what was last applied by anyone, this watcher or a wallpaper run by hand.
-        if out=$(cropped) && [[ $out != "$(cat "$session.applied" 2>/dev/null)" ]]; then
+        if [[ ! -e $manual ]] && out=$(cropped) && [[ $out != "$(cat "$session.applied" 2>/dev/null)" ]]; then
             feh --no-fehbg --no-xinerama --bg-scale "$out" && printf '%s\n' "$out" >"$session.applied"
         fi
         # Without the lock, which would otherwise outlive a watcher that gets killed.
@@ -156,6 +164,7 @@ list() {
     local all current start when name
     all=$(day_slots) || exit 1
     current=$(current_slot) || exit 1
+    [[ -e $manual ]] && echo "The schedule is paused, the wallpaper is the one of azote: wallpaper --auto follows it again."
     while IFS=$'\t' read -r start when name; do
         printf '%s %02d:%02d  %-14s %-12s %s\n' "$([[ $name == "${current##*$'\t'}" ]] && echo '*' || echo ' ')" \
             $((start / 60)) $((start % 60)) "$when" "$name" "$(readlink -e "$slots/$name" || echo '(no image)')"
@@ -174,8 +183,13 @@ set_slot() {
     fi
     awk -F'\t' -v name="$name" '$3 == name { found = 1 } END { exit !found }' <<<"$all" || die "no slot $name in $schedule"
     mkdir -p "$slots" && ln -sfnr "$image" "$slots/$name" || die "cannot link $slots/$name"
-    # Only the slot we are in shows on the screen.
-    if [[ ${current##*$'\t'} == "$name" ]]; then apply; fi
+    # Only the slot we are in shows on the screen, and none while the schedule is paused.
+    if [[ -e $manual ]]; then
+        echo "wallpaper: slot $name is set, but the schedule is paused: wallpaper --auto follows it again" >&2
+        [[ -z $gui ]] || rofi -e "Slot $name is set, but the schedule is paused: wallpaper --auto follows it again"
+    elif [[ ${current##*$'\t'} == "$name" ]]; then
+        apply
+    fi
 }
 
 case ${1:-} in
@@ -184,5 +198,12 @@ case ${1:-} in
     --list) list ;;
     --set) [[ $# -ge 2 && $# -le 3 ]] || die "usage: wallpaper --set <image> [slot]"; set_slot "$2" "${3:-}" ;;
     --edit) exec "${VISUAL:-${EDITOR:-vi}}" "$schedule" ;;
-    *) die "usage: wallpaper [--watch | --list | --set <image> [slot] | --edit]" ;;
+    # The record of what was applied goes with the mode: the watcher then sets the wallpaper of the schedule again whatever azote did in between.
+    --manual)
+        [[ -x ~/.fehbg ]] || die "azote has not applied a wallpaper yet (no ~/.fehbg): apply one there first"
+        mkdir -p "${manual%/*}" && : >"$manual" && rm -f "$session.applied" || die "cannot write $manual"
+        ~/.fehbg
+        ;;
+    --auto) rm -f "$manual" "$session.applied"; apply ;;
+    *) die "usage: wallpaper [--watch | --list | --set <image> [slot] | --edit | --manual | --auto]" ;;
 esac
