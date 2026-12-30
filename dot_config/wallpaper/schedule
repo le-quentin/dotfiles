@@ -1,0 +1,14 @@
+# Wallpaper schedule, read by ~/.local/bin/wallpaper. A change is taken into account within a minute, or at once with $mod+Shift+r.
+#
+# One slot per line: <start> <slot>
+#   start   a time (07:00), or sunrise / sunset with an optional offset (sunset-4h, sunset+30m, sunrise+1h30m)
+#   slot    a name of your choice: its image is the link ~/.config/wallpaper/slots/<slot>, set with a right click on an image in Thunar or with `wallpaper --set <image> <slot>`
+# A slot lasts until the next one starts, and the last one of the day runs through the night until the first one.
+# `wallpaper --list` prints the slots of the day with their start and their image.
+#
+# sunrise and sunset are computed for: location <latitude> <longitude>, in degrees (north and east positive)
+location 47.36 5.38
+
+sunrise     morning
+sunset-4h   afternoon
+sunset      evening

@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Sets the wallpaper from a schedule: each slot of the day has a name and a start (a time, or sunrise/sunset with an offset), and shows the image its name links to.
+# The image is scaled without distortion to cover the whole X screen (all the monitors as one surface) and cropped around its centre, so it runs across the monitors whatever their layout.
+#
+# Usage: wallpaper                        apply the image of the current slot
+#        wallpaper --watch                apply it, then again whenever the slot, its image or the screen layout changes (checked every minute)
+#        wallpaper --list                 print the slots of the day with their start and their image, the current one marked with *
+#        wallpaper --set <image> [slot]   give this image to a slot (picked in a rofi menu when not given), and apply
+#        wallpaper --edit                 open the schedule in $VISUAL or $EDITOR
+#
+# Files: ~/.config/wallpaper/schedule (its header documents the format), ~/.config/wallpaper/slots/<slot> (a link to the image of the slot), ~/.cache/wallpaper (the cropped images).
+# WALLPAPER_NOW=<epoch seconds> stands in for the current time, to see what another day or hour gives.
+set -uo pipefail
+
+config=${XDG_CONFIG_HOME:-$HOME/.config}/wallpaper
+schedule=$config/schedule
+slots=$config/slots
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/wallpaper
+# What is on the screen and who watches it, for this X session
+session=${XDG_RUNTIME_DIR:-/tmp}/wallpaper${DISPLAY//[^0-9A-Za-z]/-}
+gui=
+
+die() {
+    echo "wallpaper: $*" >&2
+    [[ -n $gui ]] && rofi -e "wallpaper: $*"
+    exit 1
+}
+
+# Prints "start<TAB>when<TAB>slot" for each slot of the day, sorted by start (in minutes after local midnight).
+day_slots() {
+    local now=${WALLPAPER_NOW:-$(date +%s)} zone tz
+    [[ -r $schedule ]] || die "cannot read $schedule"
+    zone=$(date -d "@$now" +%z)
+    tz=$((10#${zone:1:2} * 60 + 10#${zone:3:2}))
+    [[ $zone == -* ]] && tz=$((-tz))
+    awk -v doy="$((10#$(date -d "@$now" +%j)))" -v tz="$tz" '
+        function fail(message) { print "wallpaper: schedule line " NR ": " message > "/dev/stderr"; failed = 1; exit 1 }
+        function acos(x) { return atan2(sqrt(1 - x * x), x) }
+        # Minutes after local midnight of the sunrise (rising = 1) or the sunset (rising = 0), with the equations of NOAA: a couple of minutes off at most.
+        function sun(rising,    rad, year, eqtime, decl, x, angle) {
+            rad = atan2(0, -1) / 180
+            year = 2 * atan2(0, -1) / 365 * (doy - 1)
+            eqtime = 229.18 * (0.000075 + 0.001868 * cos(year) - 0.032077 * sin(year) - 0.014615 * cos(2 * year) - 0.040849 * sin(2 * year))
+            decl = 0.006918 - 0.399912 * cos(year) + 0.070257 * sin(year) - 0.006758 * cos(2 * year) + 0.000907 * sin(2 * year) - 0.002697 * cos(3 * year) + 0.00148 * sin(3 * year)
+            x = cos(90.833 * rad) / (cos(lat * rad) * cos(decl)) - sin(lat * rad) / cos(lat * rad) * sin(decl) / cos(decl)
+            # Where the sun does not rise or set that day, both fall at solar noon (polar night) or at solar midnight (midnight sun).
+            if (x > 1) x = 1
+            if (x < -1) x = -1
+            angle = acos(x) / rad
+            return 720 - 4 * (lon + (rising ? angle : -angle)) - eqtime + tz
+        }
+        /^[[:space:]]*(#|$)/ { next }
+        $1 == "location" {
+            if (NF != 3 || $2 !~ /^-?[0-9]+(\.[0-9]+)?$/ || $3 !~ /^-?[0-9]+(\.[0-9]+)?$/) fail("expected: location <latitude> <longitude>")
+            lat = $2; lon = $3; located = 1
+            next
+        }
+        {
+            if (NF != 2) fail("expected: <start> <slot>")
+            if ($2 !~ /^[A-Za-z0-9_-]+$/) fail("the name of a slot is made of letters, digits, - and _")
+            if ($2 in seen) fail("slot " $2 " is already there")
+            seen[$2] = 1
+            count++; when[count] = $1; name[count] = $2; line[count] = NR
+        }
+        END {
+            if (failed) exit 1
+            for (i = 1; i <= count; i++) {
+                NR = line[i]
+                if (when[i] ~ /^[0-9][0-9]?:[0-9][0-9]$/) {
+                    split(when[i], hm, ":")
+                    if (hm[1] > 23 || hm[2] > 59) fail("no such time: " when[i])
+                    start = hm[1] * 60 + hm[2]
+                } else if (when[i] ~ /^(sunrise|sunset)([+-]([0-9]+h([0-9]+m)?|[0-9]+m))?$/) {
+                    if (!located) fail(when[i] " needs a location line")
+                    rising = (when[i] ~ /^sunrise/)
+                    rest = substr(when[i], rising ? 8 : 7)
+                    offset = 0
+                    if (rest != "") {
+                        sign = (substr(rest, 1, 1) == "-") ? -1 : 1
+                        rest = substr(rest, 2)
+                        if (h = index(rest, "h")) { offset = 60 * substr(rest, 1, h - 1); rest = substr(rest, h + 1) }
+                        if (m = index(rest, "m")) offset += substr(rest, 1, m - 1)
+                        offset *= sign
+                    }
+                    start = int(sun(rising) + offset + 0.5)
+                    start = ((start % 1440) + 1440) % 1440
+                } else fail("no such start: " when[i])
+                printf "%d\t%s\t%s\n", start, when[i], name[i]
+            }
+        }
+    ' "$schedule" | sort -n
+}
+
+# Prints the line of the slot we are in: the last one that started, or before the first of the day, the last of the day (it runs through the night).
+current_slot() {
+    local now=${WALLPAPER_NOW:-$(date +%s)} all minute line pick="" last=""
+    all=$(day_slots) || exit 1
+    [[ -n $all ]] || die "no slot in $schedule"
+    minute=$((10#$(date -d "@$now" +%H) * 60 + 10#$(date -d "@$now" +%M)))
+    while IFS= read -r line; do
+        last=$line
+        ((${line%%$'\t'*} <= minute)) && pick=$line
+    done <<<"$all"
+    printf '%s\n' "${pick:-$last}"
+}
+
+# Prints the path of the image of the current slot cropped to the X screen, after making it if the cache does not have it.
+cropped() {
+    local slot name image size out tmp
+    slot=$(current_slot) || exit 1
+    name=${slot##*$'\t'}
+    image=$(readlink -e "$slots/$name") || die "slot $name has no image: pick one with a right click in Thunar, or with wallpaper --set <image> $name"
+    size=$(xrandr --current | sed -n '1s/.*current \([0-9]*\) x \([0-9]*\).*/\1x\2/p')
+    [[ -n $size ]] || die "cannot read the size of the screen from xrandr"
+    out=$cache/$(printf '%s' "$image $(stat -c %Y "$image") $size" | sha1sum | cut -c1-16).jpg
+    if [[ ! -e $out ]]; then
+        mkdir -p "$cache" || exit 1
+        tmp=$(mktemp --suffix=.jpg "$cache/tmp.XXXXXX") || exit 1
+        # Read from stdin, so that nothing in the name of the file means something to magick. [0]: the first frame of an animation. -auto-orient: a photo taken sideways is turned before the crop, not after it by feh.
+        if ! magick '-[0]' -auto-orient -filter Lanczos -resize "$size^" -gravity center -extent "$size" -quality 95 "$tmp" <"$image"; then
+            rm -f "$tmp"
+            die "cannot crop $image"
+        fi
+        mv "$tmp" "$out"
+        # The crops of images and layouts that are no longer used do not pile up: one that is needed again is made again.
+        find "$cache" -name '*.jpg' -mtime +30 -delete
+    fi
+    printf '%s\n' "$out"
+}
+
+apply() {
+    local out
+    out=$(cropped) || exit 1
+    feh --no-fehbg --no-xinerama --bg-scale "$out" && printf '%s\n' "$out" >"$session.applied"
+}
+
+watch() {
+    local out
+    # One watcher per X session.
+    exec 9>"$session.lock"
+    flock -n 9 || exit 0
+    # Ends with the X session. An error (a slot without image, a schedule being edited) is tried again a minute later.
+    while xrandr --current >/dev/null 2>&1; do
+        # Compared with what was last applied by anyone, this watcher or a wallpaper run by hand.
+        if out=$(cropped) && [[ $out != "$(cat "$session.applied" 2>/dev/null)" ]]; then
+            feh --no-fehbg --no-xinerama --bg-scale "$out" && printf '%s\n' "$out" >"$session.applied"
+        fi
+        # Without the lock, which would otherwise outlive a watcher that gets killed.
+        sleep 60 9>&-
+    done
+}
+
+list() {
+    local all current start when name
+    all=$(day_slots) || exit 1
+    current=$(current_slot) || exit 1
+    while IFS=$'\t' read -r start when name; do
+        printf '%s %02d:%02d  %-14s %-12s %s\n' "$([[ $name == "${current##*$'\t'}" ]] && echo '*' || echo ' ')" \
+            $((start / 60)) $((start % 60)) "$when" "$name" "$(readlink -e "$slots/$name" || echo '(no image)')"
+    done <<<"$all"
+}
+
+set_slot() {
+    local image=$1 name=${2:-} all current
+    [[ -n $name ]] || gui=1
+    all=$(day_slots) || die "cannot read the slots of $schedule"
+    current=$(current_slot) || exit 1
+    [[ -f $image ]] || die "no such image: $image"
+    if [[ -z $name ]]; then
+        name=$(awk -F'\t' '{ printf "%s  (from %02d:%02d)\n", $3, $1 / 60, $1 % 60 }' <<<"$all" | rofi -dmenu -i -p "Wallpaper slot") || exit 0
+        name=${name%% *}
+    fi
+    awk -F'\t' -v name="$name" '$3 == name { found = 1 } END { exit !found }' <<<"$all" || die "no slot $name in $schedule"
+    mkdir -p "$slots" && ln -sfnr "$image" "$slots/$name" || die "cannot link $slots/$name"
+    # Only the slot we are in shows on the screen.
+    if [[ ${current##*$'\t'} == "$name" ]]; then apply; fi
+}
+
+case ${1:-} in
+    "") apply ;;
+    --watch) watch ;;
+    --list) list ;;
+    --set) [[ $# -ge 2 && $# -le 3 ]] || die "usage: wallpaper --set <image> [slot]"; set_slot "$2" "${3:-}" ;;
+    --edit) exec "${VISUAL:-${EDITOR:-vi}}" "$schedule" ;;
+    *) die "usage: wallpaper [--watch | --list | --set <image> [slot] | --edit]" ;;
+esac
