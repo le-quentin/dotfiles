@@ -30,3 +30,8 @@
     url = "https://github.com/JetBrains/JetBrainsMono/releases/download/v2.225/JetBrainsMono-2.225.zip"
     stripComponents = 2
     include = ["fonts/ttf/*.ttf"]
+
+# Wallpapers: in a private repository of their own, since this one is public. Cloned on a new machine and left alone afterwards (no refreshPeriod): pull it by hand.
+["Pictures/wallpapers"]
+    type = "git-repo"
+    url = "git@github.com:le-quentin/wallpapers.git"
